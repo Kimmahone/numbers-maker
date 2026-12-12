@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>넘버스 교과서 메이커</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand" id="brand">넘버스 교과서 메이커</div>
+  <nav class="steps" aria-label="단계">
+    <a href="#p-books" id="nav-books"><span class="mono">01</span> 책 <span class="count" id="n-books"></span></a>
+    <a href="#p-sheets" id="nav-sheets"><span class="mono">02</span> 시트 <span class="count" id="n-sheets"></span></a>
+    <a href="#p-layout" id="nav-layout"><span class="mono">03</span> 배치</a>
+    <a href="#p-make" id="nav-make"><span class="mono">04</span> 만들기</a>
+  </nav>
+  <button class="btn" id="make-top" type="button" disabled>Numbers로 만들기</button>
+</header>
+
+<!-- 처음 화면: 책이 없을 때 -->
+<main class="hero" id="hero">
+  <section class="panel" aria-labelledby="hero-h">
+    <div class="panel-head"><span class="no">01</span><span class="slash">/</span><h2 id="hero-h">PDF를 넣어 주세요</h2></div>
+    <div class="hero-drop">
+      <strong>교과서 PDF를 이 창에 끌어다 놓으세요</strong>
+      <p class="muted">여러 권을 한꺼번에 넣어도 됩니다. 첫 책이 주 교재가 됩니다.</p>
+      <button class="btn" type="button" id="pick-hero">PDF 고르기</button>
+      <p class="muted mono">⌘O</p>
+    </div>
+  </section>
+  <section class="panel lime" aria-labelledby="hero-what">
+    <div class="panel-head"><span class="no">02</span><span class="slash">/</span><h2 id="hero-what">이렇게 만들어 드려요</h2></div>
+    <h3>PDF 한 권이<br>Numbers 교과서 한 파일로</h3>
+    <ol>
+      <li><span class="mono">01</span><span><b>목차대로 시트를 나눕니다.</b> 단원이나 차시마다 시트 한 장. 목차가 없으면 몇 쪽씩 나눕니다.</span></li>
+      <li><span class="mono">02</span><span><b>책처럼 펼쳐 놓습니다.</b> 짝수 쪽은 왼쪽, 홀수 쪽은 오른쪽. 한 쪽씩 놓을 수도 있습니다.</span></li>
+      <li><span class="mono">03</span><span><b>필기 공간과 학습 목표 칸.</b> 줄 사이를 넓히고 제목·쪽 번호를 붙입니다.</span></li>
+      <li><span class="mono">04</span><span><b>다시 열어 확인합니다.</b> 시트마다 그림 수가 맞는지 보고 알려 드립니다.</span></li>
+    </ol>
+  </section>
+</main>
+
+<!-- 작업 화면 -->
+<main class="work" id="work" hidden>
+  <div class="col" id="col-books">
+    <section class="panel" id="p-books" aria-labelledby="h-books">
+      <div class="panel-head"><span class="no">01</span><span class="slash">/</span><h2 id="h-books">책</h2></div>
+      <div class="drop">
+        <p>PDF를 끌어다 놓거나</p>
+        <button class="btn secondary" type="button" id="pick">PDF 더 넣기</button>
+      </div>
+      <div id="books"></div>
+    </section>
+  </div>
+
+  <div class="col" id="col-sheets">
+    <section class="panel" id="p-sheets" aria-labelledby="h-sheets">
+      <div class="panel-head"><span class="no">02</span><span class="slash">/</span><h2 id="h-sheets">시트 나누기</h2><span class="aside" id="sheet-sum"></span></div>
+      <div class="autobar">
+        <div class="seg" role="group" aria-label="자동으로 나누기" id="plan-mode">
+          <button type="button" data-v="toc">목차대로</button>
+          <button type="button" data-v="toc2">차시까지</button>
+          <button type="button" data-v="every">몇 쪽씩</button>
+          <button type="button" data-v="ranges">직접 범위</button>
+          <button type="button" data-v="one">한 시트에</button>
+        </div>
+        <label class="every" id="every-wrap"><input class="input small mono" type="number" min="1" max="200" id="every" value="8"> 쪽씩</label>
+      </div>
+      <div class="field" id="ranges-wrap" hidden>
+        <label class="label" for="ranges"><span>쪽 범위와 시트 이름</span><span class="muted">보이는 쪽 번호로 씁니다</span></label>
+        <input class="input" id="ranges" placeholder="3-12 1단원; 13-22 2단원" autocomplete="off">
+        <div><button class="btn secondary" type="button" id="ranges-go">이대로 나누기</button></div>
+      </div>
+      <p class="how" id="how"></p>
+      <div class="sheets" id="sheets"></div>
+    </section>
+  </div>
+
+  <div class="col" id="col-out">
+    <section class="panel" id="p-layout" aria-labelledby="h-layout">
+      <div class="panel-head"><span class="no">03</span><span class="slash">/</span><h2 id="h-layout">배치</h2><span class="aside mono" id="prev-name"></span></div>
+      <div class="preview" id="preview"><div class="preview-canvas" id="canvas"></div></div>
+      <div class="preview-cap"><span class="mono" id="prev-size"></span><span id="prev-count"></span></div>
+
+      <div class="field"><span class="label">놓는 방식</span>
+        <div class="seg" role="group" aria-label="놓는 방식" data-key="layout.mode">
+          <button type="button" data-v="spread">책처럼 펼침면</button>
+          <button type="button" data-v="grid">한 쪽씩</button>
+        </div>
+      </div>
+      <div class="field"><span class="label"><span>한 줄에</span></span>
+        <div class="stepper"><button type="button" id="row-minus" aria-label="한 줄에 하나 줄이기">−</button><output id="row-n">4</output><button type="button" id="row-plus" aria-label="한 줄에 하나 늘리기">+</button><span class="unit" id="row-unit">펼침면</span></div>
+      </div>
+      <div class="field"><span class="label">쪽 크기</span>
+        <div class="seg" role="group" aria-label="쪽 크기" data-key="layout.pageHeight">
+          <button type="button" data-v="600">작게</button>
+          <button type="button" data-v="800">보통</button>
+          <button type="button" data-v="1100">크게</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">줄 사이 필기 공간</span>
+        <div class="seg" role="group" aria-label="줄 사이 필기 공간" data-key="layout.gapY">
+          <button type="button" data-v="80">좁게</button>
+          <button type="button" data-v="160">보통</button>
+          <button type="button" data-v="400">넓게</button>
+          <button type="button" data-v="800">아주 넓게</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">옆 간격</span>
+        <div class="seg" role="group" aria-label="옆 간격" data-key="layout.gapX">
+          <button type="button" data-v="40">좁게</button>
+          <button type="button" data-v="80">보통</button>
+          <button type="button" data-v="400">필기 공간</button>
+        </div>
+      </div>
+      <label class="check" id="first-left-wrap"><input type="checkbox" data-key="layout.firstLeft"><span>1쪽을 왼쪽에<small>표지 없이 왼쪽 쪽부터 시작하는 PDF</small></span></label>
+
+      <div class="subhead"><span>꾸미기</span></div>
+      <label class="check"><input type="checkbox" data-key="deco.title"><span>시트 제목<small>시트 이름을 맨 위에 크게 씁니다</small></span></label>
+      <label class="check"><input type="checkbox" data-key="deco.goal"><span>학습 목표 칸<small>제목 아래에 고쳐 쓸 수 있는 글상자</small></span></label>
+      <div class="field" id="goal-wrap" hidden><input class="input" id="goal-text" aria-label="학습 목표 칸의 처음 글" autocomplete="off"></div>
+      <label class="check"><input type="checkbox" data-key="deco.pageNumbers"><span>쪽 번호<small>쪽 아래에 작게</small></span></label>
+      <label class="check"><input type="checkbox" data-key="deco.lock"><span>그림 잠그기<small>필기할 때 쪽 그림이 움직이지 않습니다</small></span></label>
+    </section>
+
+    <section class="panel" id="p-make" aria-labelledby="h-make">
+      <div class="panel-head"><span class="no">04</span><span class="slash">/</span><h2 id="h-make">만들기</h2></div>
+      <div class="summary">
+        <div><b id="s-sheets">0</b><span>시트</span></div>
+        <div><b id="s-images">0</b><span>쪽 그림</span></div>
+        <div><b id="s-mb">–</b><span>예상 크기(MB)</span></div>
+      </div>
+      <div id="numbers-warn"></div>
+      <div class="field"><span class="label">파일</span>
+        <div class="seg" role="group" aria-label="파일 나누기" data-key="output.mode">
+          <button type="button" data-v="single">한 파일에 모두</button>
+          <button type="button" data-v="perSheet">시트마다 파일</button>
+        </div>
+      </div>
+      <div class="field"><span class="label">그림 품질</span>
+        <div class="seg" role="group" aria-label="그림 품질" data-key="output.quality">
+          <button type="button" data-v="light">가볍게</button>
+          <button type="button" data-v="normal">보통</button>
+          <button type="button" data-v="sharp">선명하게</button>
+        </div>
+      </div>
+      <div class="field" id="app-wrap" hidden><span class="label">쓸 Numbers</span>
+        <div class="seg" role="group" aria-label="쓸 Numbers" data-key="output.app">
+          <button type="button" data-v="new" id="app-new">Numbers</button>
+          <button type="button" data-v="legacy" id="app-legacy">이전 Numbers</button>
+        </div>
+      </div>
+      <div class="field"><label class="label" for="base-name">파일 이름</label>
+        <input class="input" id="base-name" autocomplete="off">
+      </div>
+      <div class="field"><span class="label"><span>저장 위치</span><button class="linkish" type="button" id="pick-dir">바꾸기</button></span>
+        <div class="path" id="dir"></div>
+      </div>
+      <label class="check"><input type="checkbox" data-key="output.verify"><span>다 만든 뒤 다시 열어 확인<small>시트마다 그림·글상자 수를 셉니다</small></span></label>
+      <p class="hint">같은 이름의 파일이 있으면 덮어쓰지 않고 이름 뒤에 (2)를 붙입니다.</p>
+      <div id="job"></div>
+      <button class="btn big" type="button" id="make" disabled>Numbers로 만들기</button>
+    </section>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
