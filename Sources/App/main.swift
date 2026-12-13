@@ -2,13 +2,20 @@
 import AppKit
 import WebKit
 
-/// PDF를 창에 끌어다 놓으면 경로를 화면에 넘깁니다(웹 화면은 파일 경로를 알 수 없어서).
+/// 넣을 수 있는 파일(PDF·그림·슬라이드·문서)이나 폴더인지
+func acceptable(_ u: URL) -> Bool {
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue, Importer.kind(of: u) == nil { return true }
+    return Importer.kind(of: u) != nil || ["hwp", "hwpx"].contains(u.pathExtension.lowercased())
+}
+
+/// 파일을 창에 끌어다 놓으면 경로를 화면에 넘깁니다(웹 화면은 파일 경로를 알 수 없어서).
 final class DropWebView: WKWebView {
     var onPDFs: (([URL]) -> Void)?
 
     private func pdfs(_ info: NSDraggingInfo) -> [URL] {
         let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return urls.filter { $0.pathExtension.lowercased() == "pdf" }
+        return urls.filter(acceptable)
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let op = super.draggingEntered(sender)
@@ -93,10 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return .terminateNow
     }
 
-    /// Dock 아이콘에 PDF를 놓거나 "다음으로 열기"를 했을 때
+    /// Dock 아이콘에 파일을 놓거나 "다음으로 열기"를 했을 때
     func application(_ application: NSApplication, open urls: [URL]) {
-        deliver(urls.filter { $0.pathExtension.lowercased() == "pdf" })
+        deliver(urls.filter(acceptable))
     }
+
+    func applicationWillTerminate(_ n: Notification) { api?.cleanup() }
 
     func deliver(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
@@ -144,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let fileItem = NSMenuItem()
         main.addItem(fileItem)
         let fileMenu = NSMenu(title: "파일")
-        fileMenu.addItem(withTitle: "PDF 넣기…", action: #selector(openPDF), keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "파일 넣기…", action: #selector(openPDF), keyEquivalent: "o")
         fileMenu.addItem(withTitle: "창 닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
 

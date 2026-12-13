@@ -22,21 +22,22 @@
 <!-- 처음 화면: 책이 없을 때 -->
 <main class="hero" id="hero">
   <section class="panel" aria-labelledby="hero-h">
-    <div class="panel-head"><span class="no">01</span><span class="slash">/</span><h2 id="hero-h">PDF를 넣어 주세요</h2></div>
+    <div class="panel-head"><span class="no">01</span><span class="slash">/</span><h2 id="hero-h">파일을 넣어 주세요</h2></div>
     <div class="hero-drop">
-      <strong>교과서 PDF를 이 창에 끌어다 놓으세요</strong>
-      <p class="muted">여러 권을 한꺼번에 넣어도 됩니다. 첫 책이 주 교재가 됩니다.</p>
-      <button class="btn" type="button" id="pick-hero">PDF 고르기</button>
+      <strong>교과서 파일을 이 창에 끌어다 놓으세요</strong>
+      <p class="kinds"><span>PDF</span><span>PPT · Keynote</span><span>Word · Pages</span><span>PNG · JPG · HEIC</span><span>그림 폴더</span></p>
+      <p class="muted">여러 개를 한꺼번에 넣어도 됩니다. 첫 책이 주 교재가 됩니다. 그림은 함께 넣은 것끼리 한 권이 됩니다.</p>
+      <button class="btn" type="button" id="pick-hero">파일 고르기</button>
       <p class="muted mono">⌘O</p>
     </div>
   </section>
   <section class="panel lime" aria-labelledby="hero-what">
     <div class="panel-head"><span class="no">02</span><span class="slash">/</span><h2 id="hero-what">이렇게 만들어 드려요</h2></div>
-    <h3>PDF 한 권이<br>Numbers 교과서 한 파일로</h3>
+    <h3>PDF·슬라이드·그림이<br>Numbers 교과서 한 파일로</h3>
     <ol>
       <li><span class="mono">01</span><span><b>목차대로 시트를 나눕니다.</b> 단원이나 차시마다 시트 한 장. 목차가 없으면 몇 쪽씩 나눕니다.</span></li>
-      <li><span class="mono">02</span><span><b>책처럼 펼쳐 놓습니다.</b> 짝수 쪽은 왼쪽, 홀수 쪽은 오른쪽. 한 쪽씩 놓을 수도 있습니다.</span></li>
-      <li><span class="mono">03</span><span><b>필기 공간과 학습 목표 칸.</b> 줄 사이를 넓히고 제목·쪽 번호를 붙입니다.</span></li>
+      <li><span class="mono">02</span><span><b>책처럼 펼쳐 놓습니다.</b> 짝수 쪽은 왼쪽, 홀수 쪽은 오른쪽. 가로 쪽·슬라이드는 한 장씩 그대로.</span></li>
+      <li><span class="mono">03</span><span><b>쪽마다 고칩니다.</b> 크기·돌리기·자리 옮기기, 필요한 쪽만 골라 시트나 PDF로.</span></li>
       <li><span class="mono">04</span><span><b>다시 열어 확인합니다.</b> 시트마다 그림 수가 맞는지 보고 알려 드립니다.</span></li>
     </ol>
   </section>
@@ -48,8 +49,8 @@
     <section class="panel" id="p-books" aria-labelledby="h-books">
       <div class="panel-head"><span class="no">01</span><span class="slash">/</span><h2 id="h-books">책</h2></div>
       <div class="drop">
-        <p>PDF를 끌어다 놓거나</p>
-        <button class="btn secondary" type="button" id="pick">PDF 더 넣기</button>
+        <p>PDF·PPT·Word·그림을 끌어다 놓거나</p>
+        <button class="btn secondary" type="button" id="pick">파일 더 넣기</button>
       </div>
       <div id="books"></div>
     </section>
@@ -73,8 +74,31 @@
         <input class="input" id="ranges" placeholder="3-12 1단원; 13-22 2단원" autocomplete="off">
         <div><button class="btn secondary" type="button" id="ranges-go">이대로 나누기</button></div>
       </div>
+      <div class="sheetbar">
+        <button class="tool" id="browse-all" type="button">쪽 둘러보기</button>
+        <button class="tool" id="rename-open" type="button" aria-expanded="false" aria-controls="rename-wrap">이름 한꺼번에 바꾸기</button>
+        <span class="sb-label">쪽 그림</span>
+        <div class="seg mini" id="thumb-size" role="group" aria-label="시트의 쪽 그림 크기">
+          <button type="button" data-v="90">작게</button>
+          <button type="button" data-v="118" aria-pressed="true">보통</button>
+          <button type="button" data-v="180">크게</button>
+        </div>
+      </div>
+      <div class="field rename" id="rename-wrap" hidden>
+        <label class="label" for="rename-in"><span>새 이름 모양</span><span class="muted">{n} 번호 · {nn} 01 · {이름} 지금 이름 · {쪽} 쪽 범위</span></label>
+        <div class="rename-row"><input class="input" id="rename-in" value="{n}차시" autocomplete="off"><button class="btn secondary" id="rename-go" type="button">모두 바꾸기</button></div>
+        <div class="chips">
+          <button type="button" data-pat="{n}차시">{n}차시</button>
+          <button type="button" data-pat="{n}. {이름}">{n}. {이름}</button>
+          <button type="button" data-pat="{nn} {이름}">{nn} {이름}</button>
+          <button type="button" data-pat="{이름} ({쪽})">{이름} ({쪽})</button>
+          <button type="button" data-pat="{쪽}">{쪽}</button>
+        </div>
+        <p class="hint" id="rename-prev"></p>
+      </div>
       <p class="how" id="how"></p>
       <div class="sheets" id="sheets"></div>
+      <div class="pagebar" id="pagebar" role="toolbar" aria-label="고른 쪽 도구" hidden></div>
     </section>
   </div>
 
@@ -165,6 +189,26 @@
     </section>
   </div>
 </main>
+
+<dialog class="browser" id="browser" aria-label="쪽 둘러보기">
+  <div class="br-head" id="br-head"></div>
+  <div class="br-body"><aside class="br-side" id="br-side"></aside><div class="br-grid" id="br-grid"></div></div>
+  <div class="br-foot" id="br-foot"></div>
+</dialog>
+
+<dialog class="viewer" id="viewer" aria-label="쪽 크게 보기">
+  <div class="vw-top">
+    <div class="vw-cap" id="vw-cap"></div>
+    <div class="vw-tools">
+      <button class="tool" type="button" id="vw-left" title="왼쪽으로 돌리기" aria-label="왼쪽으로 90도 돌리기">⟲</button>
+      <button class="tool" type="button" id="vw-right" title="오른쪽으로 돌리기" aria-label="오른쪽으로 90도 돌리기">⟳</button>
+      <button class="tool" type="button" id="vw-prev" aria-label="앞 쪽">← 앞</button>
+      <button class="tool" type="button" id="vw-next" aria-label="다음 쪽">뒤 →</button>
+      <button class="tool" type="button" id="vw-close">닫기</button>
+    </div>
+  </div>
+  <div class="vw-stage" id="vw-stage"></div>
+</dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>

@@ -5,8 +5,9 @@ setvbuf(stdout, nil, _IONBF, 0)
 func say(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 
 let usage = """
-ntb plan <PDF> [옵션]       나눌 시트와 쪽을 미리 봅니다(JSON)
-ntb make <PDF...> [옵션]    Numbers 파일을 만듭니다(PDF 한 개 = 결과 하나)
+ntb plan <파일> [옵션]      나눌 시트와 쪽을 미리 봅니다(JSON)
+ntb make <파일...> [옵션]   Numbers 파일을 만듭니다(파일 한 개 = 결과 하나)
+                           파일: PDF · 그림(PNG·JPG·HEIC…) · 그림 폴더 · PPT·Keynote · Word·Pages
 
 나누기  --split toc|toc2|every:8|one|ranges   --ranges "3-12 1단원; 13-22 2단원"  --offset 0
 책      --split-spreads(두 쪽 한 장 나누기)  --no-trim  --crop 0.03  --label-offset 0
@@ -92,10 +93,18 @@ do {
     let o = try parse(Array(CommandLine.arguments.dropFirst()))
     var all: [Any] = []
     var failed = false
-    for (n, path) in o.pdfs.enumerated() {
+    var books: [(path: String, item: Imported?, error: String?)] = []
+    for path in o.pdfs {
+        let r = Importer.load([URL(fileURLWithPath: (path as NSString).expandingTildeInPath)], log: { say($0) })
+        books += r.items.map { (path, $0, nil) }
+        books += r.errors.map { (path, nil, $0.message) }
+    }
+    for (n, b) in books.enumerated() {
+        let path = b.path
         do {
-            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            let s = try PDFSource(id: "b\(n)", url: url, opts: o.src)
+            guard let it = b.item else { throw Fail(b.error ?? "넣지 못했습니다.") }
+            let url = it.origins[0]
+            let s = try PDFSource(id: "b\(n)", url: it.pdf, opts: o.src, kind: it.kind, origins: it.origins, name: it.name, isTemp: it.isTemp)
             let (how, sheets) = try plan(s, o)
             if o.command == "plan" {
                 all.append(["pdf": url.path, "pages": s.pageCount, "units": s.units.count, "how": how,
@@ -124,6 +133,7 @@ do {
             all.append(["pdf": path, "error": "\(error)"])
         }
     }
+    try? FileManager.default.removeItem(at: Importer.workDir)   // 바꿔 둔 임시 PDF
     printJSON(all.count == 1 ? all[0] : all)
     exit(failed ? 1 : 0)
 } catch {

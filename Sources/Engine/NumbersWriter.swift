@@ -22,10 +22,6 @@ struct JobStatus: Codable {
     var elapsed: Double = 0
 }
 
-func appleScriptString(_ s: String) -> String {
-    "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-}
-
 func numbersAppID(_ app: String) -> String { app == "legacy" ? "com.apple.iWork.Numbers" : "com.apple.Numbers" }
 
 /// 고른 Numbers가 이 Mac에 없으면 설치된 다른 Numbers를 씁니다(예전 Numbers만 있는 Mac 등).
@@ -97,7 +93,7 @@ final class JobRunner {
             // 1) 같은 설정으로 PDF를 새로 열어 미리보기와 부딪히지 않게 합니다.
             var srcs: [String: PDFSource] = [:]
             for id in Set(job.sheets.flatMap { $0.blocks.map(\.source) }) {
-                guard let s = live[id] else { throw Fail("책을 찾지 못했습니다. PDF를 다시 넣어 주세요.") }
+                guard let s = live[id] else { throw Fail("책을 찾지 못했습니다. 파일을 다시 넣어 주세요.") }
                 srcs[id] = try s.fresh()
             }
             let names = uniqueNames(job.sheets.map { cleanName($0.name) })
@@ -111,14 +107,21 @@ final class JobRunner {
             let q = qualityPreset(job.output.quality)
             var files: [String: URL] = [:]
             var need: [(String, Int)] = []
-            var seen = Set<String>()
-            for l in layouts { for it in l.items where it.kind == "image" && seen.insert("\(it.source!)#\(it.unit!)").inserted { need.append((it.source!, it.unit!)) } }
+            var bigger: [String: Double] = [:]   // 크게 놓은 쪽은 그림도 더 촘촘하게(최대 1.6배)
+            for l in layouts {
+                for it in l.items where it.kind == "image" {
+                    let key = "\(it.source!)#\(it.unit!)"
+                    if bigger[key] == nil { need.append((it.source!, it.unit!)) }
+                    bigger[key] = max(bigger[key] ?? 1, it.h / max(1, job.layout.pageHeight))
+                }
+            }
             set { $0.phase = "render"; $0.total = need.count; $0.done = 0; $0.message = "쪽 그림 만드는 중" }
             for (n, (sid, k)) in need.enumerated() {
                 if isCancelled { throw Fail("멈춤") }
                 let url = work.appendingPathComponent("\(sid)-\(k).jpg")
                 let ok: Bool = autoreleasepool {
-                    guard let d = srcs[sid]!.jpeg(unit: k, longSide: q.longSide, quality: q.jpeg) else { return false }
+                    let side = Int(Double(q.longSide) * min(1.6, max(1, bigger["\(sid)#\(k)"] ?? 1)))
+                    guard let d = srcs[sid]!.jpeg(unit: k, longSide: side, quality: q.jpeg) else { return false }
                     return (try? d.write(to: url)) != nil
                 }
                 guard ok else { throw Fail("\(srcs[sid]!.name) \(k + 1)쪽 그림을 만들지 못했습니다.") }
@@ -129,7 +132,7 @@ final class JobRunner {
             // 3) 저장할 곳
             let firstID = sheets.first(where: { !$0.blocks.isEmpty })?.blocks.first?.source
             let first = firstID.flatMap { srcs[$0] } ?? srcs.values.first!
-            let dir = URL(fileURLWithPath: ((job.output.dir?.isEmpty == false ? job.output.dir! : first.url.deletingLastPathComponent().path) as NSString).expandingTildeInPath, isDirectory: true)
+            let dir = URL(fileURLWithPath: ((job.output.dir?.isEmpty == false ? job.output.dir! : first.folder.path) as NSString).expandingTildeInPath, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let base = safeFileName(job.output.baseName?.isEmpty == false ? job.output.baseName! : first.name)
             var groups: [(URL, [SheetLayout])] = []
@@ -180,13 +183,16 @@ final class JobRunner {
                 results.append(OutputResult(path: out.path, sheets: ls.count, images: ls.reduce(0) { $0 + $1.imageCount },
                                             mb: Double(folderSize(out)) / 1_048_576, verified: verified, detail: detail))
             }
-            set { $0.state = "done"; $0.phase = ""; $0.outputs = results; $0.message = "완성했습니다" }
+            let took = Date().timeIntervalSince(started)
+            set { $0.state = "done"; $0.phase = ""; $0.outputs = results; $0.message = "완성했습니다"; $0.elapsed = took }
         } catch {
             for d in openDocs {
                 _ = try? runScript("tell application id \(appleScriptString(appID)) to close document id \(appleScriptString(d)) saving no", label: "close", allowCancelled: true)
             }
             let stopped = isCancelled
+            let took = Date().timeIntervalSince(started)
             set {
+                $0.elapsed = took
                 $0.state = stopped ? "cancelled" : "error"
                 $0.error = stopped ? nil : "\(error)"
                 $0.message = stopped ? "멈췄습니다. 만들던 문서는 저장하지 않고 닫았습니다." : "\(error)"
@@ -256,53 +262,14 @@ final class JobRunner {
     }
 
     func launchNumbers(_ appID: String) throws {
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: appID) != nil else {
-            throw Fail(appID == "com.apple.Numbers" ? "Numbers를 찾지 못했습니다. App Store에서 Numbers를 설치해 주세요." : "예전 Numbers(14.5)를 찾지 못했습니다.")
-        }
-        let open = Process()
-        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = ["-g", "-b", appID]
-        try open.run()
-        open.waitUntilExit()
-        for _ in 0..<60 {
-            if (try? runScript("tell application id \(appleScriptString(appID)) to get version", label: "launch")) != nil { return }
-            if isCancelled { throw Fail("멈춤") }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        throw Fail("Numbers가 대답하지 않습니다. Numbers에 열린 안내 창이 있으면 닫고 다시 해 주세요.")
+        try launchIWork(appID, appName: "Numbers", cancelled: { isCancelled })
     }
 
     @discardableResult
     func runScript(_ source: String, label: String, allowCancelled: Bool = false) throws -> String {
-        if !allowCancelled && isCancelled { throw Fail("멈춤") }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ntb-scripts", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let file = dir.appendingPathComponent("\(label)-\(UUID().uuidString).applescript")
-        try source.write(to: file, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = [file.path]
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        lock.lock(); current = p; lock.unlock()
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let edata = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        lock.lock(); current = nil; lock.unlock()
-        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard p.terminationStatus == 0 else {
-            if !allowCancelled && isCancelled { throw Fail("멈춤") }
-            let e = String(data: edata, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if e.contains("-1743") {
-                throw Fail("Numbers를 다룰 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 자동화에서 이 앱의 Numbers를 켠 뒤 다시 해 주세요.")
-            }
-            if e.contains("-600") { throw Fail("Numbers가 실행 중이 아닙니다. 잠시 뒤 다시 해 주세요.") }
-            throw Fail("Numbers 자동화가 실패했습니다(\(label)): \(e.isEmpty ? "알 수 없는 오류" : e)")
-        }
-        return text
+        try runOSAScript(source, label: label, appName: "Numbers",
+                         setCurrent: { p in lock.lock(); current = p; lock.unlock() },
+                         cancelled: { !allowCancelled && isCancelled })
     }
 }
 

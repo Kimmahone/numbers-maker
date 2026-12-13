@@ -40,8 +40,10 @@ const thumbURL = (book, unit, w) =>
 const S = {
   info: null,
   books: [],
-  sheets: [],          // {key, name, blocks: [{source, units: [..], off: Set}]}
+  sheets: [],          // {key, name, blocks: [{source, units: [..], off: Set, scale: {단위: 배율}}]}
   sel: null,
+  pick: null,          // 시트 안에서 고른 쪽 {key, items: Set("묶음:단위"), anchor}
+  view: { thumb: 118 },
   plan: { mode: "toc", every: 8, ranges: "", how: "" },
   layout: { mode: "spread", perRow: 4, pageHeight: 800, gapX: 80, gapY: 160, margin: 100, firstLeft: false },
   deco: { title: true, goal: false, goalText: "학습 목표: ", pageNumbers: false, lock: true },
@@ -63,7 +65,7 @@ function toast(msg, opts = {}) {
   t.classList.toggle("err", !!opts.err);
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, opts.err ? 9000 : 5000);
+  if (!opts.sticky) toastTimer = setTimeout(() => { t.hidden = true; }, opts.err ? 9000 : 5000);
 }
 const fail = (e) => toast(e.message || String(e), { err: true });
 
@@ -82,10 +84,15 @@ function undo() {
 
 // ── 시트 계산 ─────────────────────────────────────────
 function keptUnits(b) { return b.units.filter((u) => !b.off.has(u)); }
+function scaleOf(b, u) { return (b.scale && b.scale[u]) || 1; }
 function sheetCount(s) { return s.blocks.reduce((n, b) => n + keptUnits(b).length, 0); }
 function jobSheets(list) {
   return list
-    .map((s) => ({ name: s.name.trim() || "시트", blocks: s.blocks.map((b) => ({ source: b.source, units: keptUnits(b) })).filter((b) => b.units.length && book(b.source)) }))
+    .map((s) => ({
+      name: s.name.trim() || "시트",
+      blocks: s.blocks.map((b) => { const units = keptUnits(b); return { source: b.source, units, scale: units.map((u) => scaleOf(b, u)) }; })
+        .filter((b) => b.units.length && book(b.source)),
+    }))
     .filter((s) => s.blocks.length);
 }
 function job(list = S.sheets) {
@@ -103,6 +110,7 @@ function pushBlock(blocks, b) {
   if (last && last.source === b.source && last.units.length && b.units.length && b.units[0] === last.units[last.units.length - 1] + 1) {
     last.units = last.units.concat(b.units);
     b.off.forEach((u) => last.off.add(u));
+    last.scale = { ...(last.scale || {}), ...(b.scale || {}) };
   } else blocks.push(b);
 }
 /** "12-15, 18" → 단위 번호. 보이는 쪽 번호(label)로 찾고, 없으면 순서로. */
@@ -126,15 +134,28 @@ function parsePages(bk, text) {
   }
   return out;
 }
-/** 책 설정(나누기 등)이 바뀌어 단위 번호가 달라지면, 같은 PDF 쪽을 가리키도록 옮깁니다. */
+/** 책 설정(나누기·돌리기 등)이 바뀌어 단위 번호가 달라지면, 같은 PDF 쪽을 가리키도록 옮깁니다(순서·뺌·크기 유지). */
 function remap(oldBk, newBk) {
+  const byPage = new Map();
+  newBk.units.forEach((u, i) => { if (!byPage.has(u.p)) byPage.set(u.p, []); byPage.get(u.p).push(i); });
   for (const s of S.sheets) for (const b of s.blocks) {
     if (b.source !== newBk.id) continue;
-    const pages = new Set(b.units.map((u) => oldBk.units[u] && oldBk.units[u].p));
-    const offPages = new Set([...pages].filter((p) => b.units.filter((u) => oldBk.units[u].p === p).every((u) => b.off.has(u))));
-    b.units = []; b.off = new Set();
-    newBk.units.forEach((u, i) => { if (pages.has(u.p)) { b.units.push(i); if (offPages.has(u.p)) b.off.add(i); } });
+    const units = [], off = new Set(), scale = {};
+    for (const u of b.units) {
+      const ou = oldBk.units[u];
+      if (!ou) continue;
+      let to = byPage.get(ou.p) || [];
+      if (ou.part !== "full" && to.length > 1) to = to.filter((i) => newBk.units[i].part === ou.part);
+      for (const t of to) {
+        if (units.includes(t)) continue;
+        units.push(t);
+        if (b.off.has(u)) off.add(t);
+        if (b.scale && b.scale[u]) scale[t] = b.scale[u];
+      }
+    }
+    b.units = units; b.off = off; b.scale = scale;
   }
+  if (oldBk.units.length !== newBk.units.length) S.pick = null;
 }
 /** 펼침면에서 왼쪽 쪽인지(배치 계산과 같은 규칙) */
 function isLeft(bk, u) {
@@ -143,12 +164,30 @@ function isLeft(bk, u) {
 }
 
 // ── 책 ────────────────────────────────────────────────
+const OFFICE = /\.(pptx?|ppsx?|key|docx?|pages|rtf)$/i;
+let adding = 0;
 async function addPaths(paths) {
   if (!paths || !paths.length) return;
-  try { gotBooks(await api("/api/sources/add", { paths })); } catch (e) { fail(e); }
+  const office = paths.some((p) => OFFICE.test(p));
+  adding++;
+  toast(office
+    ? "파일을 넣는 중입니다. PPT·Word는 Keynote·Pages로 PDF를 만들어 넣습니다(처음에는 '제어 허용' 창이 뜰 수 있습니다. 허용을 눌러 주세요)."
+    : "파일을 넣는 중입니다…", { sticky: true });
+  try {
+    const { job: id } = await api("/api/sources/add", { paths });
+    let d, last = "";
+    for (;;) {
+      d = await api("/api/sources/add/status", { job: id });
+      if (d.done) break;
+      if (d.message && d.message !== last) { last = d.message; toast(`${d.message}…${office ? " (처음에는 '제어 허용' 창이 뜰 수 있습니다. 허용을 눌러 주세요)" : ""}`, { sticky: true }); }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    await gotBooks(d);
+  } catch (e) { fail(e); }
+  finally { adding--; }
 }
 async function pickBooks() {
-  try { gotBooks(await api("/api/sources/pick")); } catch (e) { fail(e); }
+  try { const d = await api("/api/sources/pick"); addPaths(d.paths || []); } catch (e) { fail(e); }
 }
 async function gotBooks(d) {
   const first = S.books.length === 0;
@@ -159,11 +198,12 @@ async function gotBooks(d) {
   let msg;
   if (first) {
     await autoPlan(false);
-    const sp = d.sources.find((s) => s.spreadLikely);
-    msg = sp ? `두 쪽이 한 장에 든 PDF 같아서 반으로 나눴습니다: ${names}` : `넣었습니다: ${names}`;
+    msg = `넣었습니다: ${names}`;
   } else {
-    msg = `넣었습니다: ${names} · 시트의 「+ 다른 책」으로 함께 놓을 수 있습니다.`;
+    msg = `넣었습니다: ${names} · 시트의 「+ 다른 책」이나 「쪽 둘러보기」로 함께 놓을 수 있습니다.`;
   }
+  const sp = d.sources.find((s) => s.spreadLikely);
+  if (sp) msg += " · 가로 쪽은 그대로 한 장씩 놓았습니다. 두 쪽을 한 장으로 스캔한 책이면 01 책에서 「두 쪽 한 장 나누기」를 켜세요.";
   renderAll();
   toast(errs ? `${msg} · 넣지 못함: ${errs}` : msg, { err: !!errs });
 }
@@ -284,11 +324,10 @@ function addOther(key, sourceId, text) {
     changed();
   } catch (e) { fail(e); }
 }
-function toggleOff(key, bi, u, fig) {
+function toggleOff(key, bi, u) {
   const b = sheetOf(key).blocks[bi];
   if (b.off.has(u)) b.off.delete(u); else b.off.add(u);
-  fig.classList.toggle("out", b.off.has(u));
-  fig.querySelector("button").setAttribute("aria-pressed", b.off.has(u) ? "true" : "false");
+  paintThumb(key, bi, u);
   changed({ sheets: false });
   const head = document.querySelector(`[data-sheet="${key}"] .sheet-count`);
   if (head) head.textContent = `${sheetCount(sheetOf(key))}쪽`;
@@ -296,8 +335,201 @@ function toggleOff(key, bi, u, fig) {
 function select(key) {
   if (S.sel === key) return;
   S.sel = key;
+  if (S.pick && S.pick.key !== key) { S.pick = null; paintPick(); }
   for (const el of document.querySelectorAll(".sheet")) el.classList.toggle("sel", +el.dataset.sheet === key);
   refreshPreview();
+}
+
+// ── 쪽 고르기(시트 안) ────────────────────────────────
+const pid = (bi, u) => `${bi}:${u}`;
+/** 고른 쪽을 시트 순서대로: [{bi, pos, u, b}] */
+function picked() {
+  if (!S.pick) return [];
+  const s = sheetOf(S.pick.key);
+  if (!s) return [];
+  const out = [];
+  s.blocks.forEach((b, bi) => b.units.forEach((u, pos) => { if (S.pick.items.has(pid(bi, u))) out.push({ bi, pos, u, b }); }));
+  return out;
+}
+function pickThumb(key, bi, pos, e) {
+  const s = sheetOf(key);
+  select(key);
+  const id = pid(bi, s.blocks[bi].units[pos]);
+  if (!S.pick || S.pick.key !== key) S.pick = { key, items: new Set(), anchor: null };
+  const P = S.pick;
+  if (e.shiftKey && P.anchor) {
+    const flat = s.blocks.flatMap((b, i) => b.units.map((u) => pid(i, u)));
+    const a = flat.indexOf(P.anchor), z = flat.indexOf(id);
+    if (!(e.metaKey || e.ctrlKey)) P.items.clear();
+    if (a >= 0 && z >= 0) for (let i = Math.min(a, z); i <= Math.max(a, z); i++) P.items.add(flat[i]);
+  } else if (e.metaKey || e.ctrlKey) {
+    if (P.items.has(id)) P.items.delete(id); else P.items.add(id);
+    P.anchor = id;
+  } else {
+    const again = P.items.size === 1 && P.items.has(id);
+    P.items.clear();
+    if (!again) P.items.add(id);   // 한 번 더 누르면 고르기를 풉니다.
+    P.anchor = id;
+  }
+  if (!P.items.size) S.pick = null;
+  paintPick();
+}
+function clearPick() { if (S.pick) { S.pick = null; paintPick(); } }
+/** 시트 그림을 다시 그리지 않고 고른 표시만 바꿉니다. */
+function paintPick() {
+  for (const fig of document.querySelectorAll(".sheet .thumb")) {
+    const on = !!(S.pick && +fig.dataset.sheet === S.pick.key && S.pick.items.has(fig.dataset.id));
+    fig.classList.toggle("picked", on);
+    const b = fig.querySelector(".pg");
+    if (b) b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  renderPageBar();
+}
+function paintThumb(key, bi, u) {
+  const fig = document.querySelector(`.sheet .thumb[data-sheet="${key}"][data-id="${pid(bi, u)}"]`);
+  if (!fig) return;
+  const b = sheetOf(key).blocks[bi];
+  const out = b.off.has(u);
+  fig.classList.toggle("out", out);
+  const x = fig.querySelector(".x");
+  x.textContent = out ? "↺" : "×";
+  x.title = out ? "다시 넣기" : "이 쪽 빼기";
+  x.setAttribute("aria-label", `${label(book(b.source), u)}쪽 ${out ? "다시 넣기" : "빼기"}`);
+  const sc = scaleOf(b, u);
+  const badge = fig.querySelector(".badge");
+  badge.textContent = sc !== 1 ? `${Math.round(sc * 100)}%` : "";
+  badge.hidden = sc === 1;
+}
+
+/** 고른 쪽 도구: 크기·돌리기·자리·보내기·빼기·크게 보기 */
+function renderPageBar() {
+  const bar = $("pagebar");
+  const list = picked();
+  if (!list.length) { bar.hidden = true; bar.replaceChildren(); return; }
+  bar.hidden = false;
+  const s = sheetOf(S.pick.key);
+  const scales = [...new Set(list.map((x) => scaleOf(x.b, x.u)))];
+  const cur = scales[0];
+  const allOut = list.every((x) => x.b.off.has(x.u));
+  const send = h("select", { "aria-label": "고른 쪽을 다른 시트로 보내기", onchange: (e) => { const v = e.target.value; e.target.value = ""; if (v) sendPicked(v); } },
+    h("option", { value: "", text: "다른 시트로…" }),
+    S.sheets.map((t, i) => t.key === s.key ? null : h("option", { value: String(t.key), text: `${String(i + 1).padStart(2, "0")} ${t.name}` })),
+    h("option", { value: "new", text: "＋ 새 시트로" }));
+  const one = list.length === 1 ? label(book(list[0].b.source), list[0].u) : null;
+  bar.replaceChildren(
+    h("span", { class: "pb-count" }, h("b", { class: "mono", text: String(list.length) }), one ? `쪽 고름 (${one}쪽)` : "쪽 고름"),
+    h("div", { class: "pb-group", role: "group", "aria-label": "크기" }, h("span", { class: "pb-label", text: "크기" }),
+      h("div", { class: "stepper small" },
+        h("button", { type: "button", "aria-label": "작게", disabled: cur <= 0.3 && scales.length === 1, onclick: () => scalePicked(-0.1) }, "−"),
+        h("output", { text: scales.length > 1 ? "섞임" : `${Math.round(cur * 100)}%` }),
+        h("button", { type: "button", "aria-label": "크게", disabled: cur >= 3 && scales.length === 1, onclick: () => scalePicked(0.1) }, "+")),
+      h("button", { class: "tool", type: "button", disabled: scales.length === 1 && cur === 1, onclick: () => scalePicked(0) }, "100%")),
+    h("div", { class: "pb-group", role: "group", "aria-label": "돌리기" }, h("span", { class: "pb-label", text: "돌리기" }),
+      h("button", { class: "tool", type: "button", title: "왼쪽으로 돌리기", "aria-label": "왼쪽으로 90도 돌리기", onclick: () => rotatePages(pagesOf(list), -90) }, "⟲"),
+      h("button", { class: "tool", type: "button", title: "오른쪽으로 돌리기", "aria-label": "오른쪽으로 90도 돌리기", onclick: () => rotatePages(pagesOf(list), 90) }, "⟳")),
+    h("div", { class: "pb-group", role: "group", "aria-label": "자리 옮기기" }, h("span", { class: "pb-label", text: "자리" }),
+      h("button", { class: "tool", type: "button", title: "앞으로", "aria-label": "앞으로 한 칸", onclick: () => movePicked(-1) }, "←"),
+      h("button", { class: "tool", type: "button", title: "뒤로", "aria-label": "뒤로 한 칸", onclick: () => movePicked(1) }, "→")),
+    send,
+    h("button", { class: "tool", type: "button", onclick: () => offPicked(!allOut) }, allOut ? "다시 넣기" : "빼기"),
+    h("button", { class: "tool", type: "button", onclick: () => openViewer(list[0].b.source, list[0].b.units, list[0].pos) }, "크게 보기"),
+    h("button", { class: "tool ghost", type: "button", "aria-label": "고르기 풀기", title: "고르기 풀기 (esc)", onclick: clearPick }, "✕"));
+}
+/** 고른 쪽 → 책마다 PDF 쪽 번호 */
+function pagesOf(list) {
+  const m = new Map();
+  for (const x of list) {
+    const bk = book(x.b.source);
+    if (!bk) continue;
+    if (!m.has(bk.id)) m.set(bk.id, new Set());
+    m.get(bk.id).add(bk.units[x.u].p);
+  }
+  return m;
+}
+function scalePicked(d) {
+  const list = picked();
+  if (!list.length) return;
+  remember();
+  const base = scaleOf(list[0].b, list[0].u);
+  const v = d === 0 ? 1 : Math.round(Math.min(3, Math.max(0.3, base + d)) * 10) / 10;
+  for (const x of list) {
+    x.b.scale = x.b.scale || {};
+    if (v === 1) delete x.b.scale[x.u]; else x.b.scale[x.u] = v;
+    paintThumb(S.pick.key, x.bi, x.u);
+  }
+  renderPageBar();
+  changed({ sheets: false });
+}
+function offPicked(out) {
+  const list = picked();
+  remember();
+  for (const x of list) { if (out) x.b.off.add(x.u); else x.b.off.delete(x.u); paintThumb(S.pick.key, x.bi, x.u); }
+  const head = document.querySelector(`[data-sheet="${S.pick.key}"] .sheet-count`);
+  if (head) head.textContent = `${sheetCount(sheetOf(S.pick.key))}쪽`;
+  renderPageBar();
+  changed({ sheets: false });
+}
+function movePicked(d) {
+  const s = sheetOf(S.pick.key);
+  const list = picked();
+  if (!list.length) return;
+  remember();
+  let moved = false;
+  for (const b of s.blocks) {
+    const bi = s.blocks.indexOf(b);
+    const on = (u) => S.pick.items.has(pid(bi, u));
+    const order = d < 0 ? b.units.map((_, i) => i) : b.units.map((_, i) => b.units.length - 1 - i);
+    for (const i of order) {
+      const j = i + d;
+      if (!on(b.units[i]) || j < 0 || j >= b.units.length || on(b.units[j])) continue;
+      [b.units[i], b.units[j]] = [b.units[j], b.units[i]];
+      moved = true;
+    }
+  }
+  if (!moved) { S.undo.pop(); return toast(d < 0 ? "이미 맨 앞입니다." : "이미 맨 뒤입니다."); }
+  changed();
+}
+function sendPicked(to) {
+  const s = sheetOf(S.pick.key);
+  const list = picked();
+  if (!list.length) return;
+  remember();
+  const moving = list.map((x) => ({ source: x.b.source, u: x.u, off: x.b.off.has(x.u), sc: scaleOf(x.b, x.u) }));
+  for (const x of list) x.b.units = x.b.units.filter((u) => u !== x.u);
+  s.blocks = s.blocks.filter((b) => b.units.length);
+  const blocks = [];
+  for (const m of moving) {
+    const nb = { source: m.source, units: [m.u], off: new Set(m.off ? [m.u] : []), scale: m.sc !== 1 ? { [m.u]: m.sc } : {} };
+    const last = blocks[blocks.length - 1];
+    if (last && last.source === m.source) { last.units.push(m.u); if (m.off) last.off.add(m.u); Object.assign(last.scale, nb.scale); } else blocks.push(nb);
+  }
+  let target;
+  if (to === "new") {
+    const bk = book(moving[0].source);
+    target = { key: keySeq++, name: rangeName(bk, blocks[0].units), blocks: [] };
+    S.sheets.splice(S.sheets.indexOf(s) + 1, 0, target);
+  } else target = sheetOf(+to);
+  for (const b of blocks) pushBlock(target.blocks, b);
+  if (!s.blocks.length) S.sheets = S.sheets.filter((x) => x !== s);
+  S.pick = null;
+  S.sel = target.key;
+  changed();
+  toast(`${moving.length}쪽을 「${target.name}」 시트로 옮겼습니다.`, { action: { label: "되돌리기", fn: undo } });
+  requestAnimationFrame(() => { const el = document.querySelector(`[data-sheet="${target.key}"]`); if (el) el.scrollIntoView({ block: "nearest" }); });
+}
+/** PDF 쪽 돌리기. 이 쪽이 놓인 모든 시트에 함께 적용됩니다. pages: Map(책 → Set(PDF 쪽)) */
+async function rotatePages(pages, by) {
+  try {
+    for (const [id, set] of pages) {
+      const old = book(id);
+      const nb = await api("/api/sources/rotate", { id, pages: [...set], by });
+      remap(old, nb);
+      S.books[S.books.indexOf(old)] = nb;
+    }
+  } catch (e) { return fail(e); }
+  renderAll();
+  if (B.open) renderBrowser();
+  if (V.open) drawViewer();
 }
 
 // ── 그리기 ────────────────────────────────────────────
@@ -337,6 +569,7 @@ function check(label, small, checked, onchange) {
     h("span", {}, label, small ? h("small", { text: small }) : null));
 }
 
+const KIND = { pdf: "PDF", images: "그림", slides: "슬라이드", doc: "문서" };
 const anchors = {};  // 책마다 "PDF n쪽이 책 m쪽"에서 사용자가 쓴 n
 function renderBooks() {
   const box = $("books");
@@ -344,7 +577,8 @@ function renderBooks() {
     const o = bk.opts;
     const tocN = (bk.toc || []).length;
     const anchor = Math.min(bk.units.length, anchors[bk.id] || (o.offset < 0 ? 1 - o.offset : 1));  // 기본: 책 1쪽이 되는 PDF 쪽
-    const pdfIn = h("input", { class: "input small mono", type: "number", min: 1, max: bk.units.length, value: anchor, "aria-label": o.split ? "나눈 쪽 순서" : "PDF 쪽" });
+    const kindName = KIND[bk.kind] || "PDF";
+    const pdfIn = h("input", { class: "input small mono", type: "number", min: 1, max: bk.units.length, value: anchor, "aria-label": o.split ? "나눈 쪽 순서" : `${kindName} 쪽` });
     const bookIn = h("input", { class: "input small mono", type: "number", value: anchor + o.offset, "aria-label": "책 쪽 번호" });
     const applyOffset = () => {
       const p = parseInt(pdfIn.value, 10), n = parseInt(bookIn.value, 10);
@@ -355,13 +589,25 @@ function renderBooks() {
     pdfIn.addEventListener("change", applyOffset);
     bookIn.addEventListener("change", applyOffset);
     const crop = Math.round(o.crop * 100);
+    const wides = bk.units.filter((u) => u.wide).length;
+    const turned = bk.units.filter((u) => u.rot).length;
+    const canSplit = bk.kind === "pdf" || bk.kind === "images";
     return h("article", { class: `book${i === 0 ? " main" : ""}`, title: bk.path },
       h("div", { class: "book-head" },
-        h("span", { class: "tag", text: i === 0 ? "주 교재" : "함께 쓰는 책" }),
+        h("div", { class: "tags" },
+          h("span", { class: "tag", text: i === 0 ? "주 교재" : "함께 쓰는 책" }),
+          h("span", { class: "tag kind", text: bk.kind === "images" && bk.files > 1 ? `그림 ${bk.files}장` : kindName })),
         h("div", { class: "book-name", text: bk.name }),
-        h("div", { class: "book-meta", text: `${bk.pageCount}쪽 · 목차 ${tocN}개${bk.units.length !== bk.pageCount ? ` · 그림 ${bk.units.length}장` : ""}` })),
+        h("div", { class: "book-meta", text: [
+          `${bk.pageCount}쪽`,
+          tocN ? `목차 ${tocN}개` : null,
+          wides ? (wides === bk.units.length ? "모두 가로" : `가로 ${wides}쪽`) : null,
+          turned ? `돌림 ${turned}쪽` : null,
+          bk.units.length !== bk.pageCount ? `그림 ${bk.units.length}장` : null,
+        ].filter(Boolean).join(" · ") })),
       h("div", { class: "book-body" },
-        check("두 쪽 한 장 나누기", bk.spreadLikely ? "펼침면으로 스캔한 PDF 같습니다" : "가로로 넓은 쪽을 반으로", o.split, (v) => setBookOpt(bk.id, { split: v })),
+        h("button", { class: "btn secondary browse", type: "button", onclick: () => openBrowser(bk.id) }, "쪽 둘러보기", h("small", { class: "mono", text: `${bk.units.length}` })),
+        canSplit ? check("두 쪽 한 장 나누기", bk.spreadLikely && !o.split ? "가로 쪽이 많습니다. 펼침면으로 스캔한 책이면 켜세요" : "가로로 넓은 쪽을 반으로 나눕니다", o.split, (v) => setBookOpt(bk.id, { split: v })) : null,
         bk.hasTrim ? check("재단선 빼기", "인쇄용 여백과 재단 표시를 뺍니다", o.trim, (v) => setBookOpt(bk.id, { trim: v })) : null,
         h("div", { class: "row" }, "가장자리 자르기",
           h("div", { class: "stepper" },
@@ -369,7 +615,7 @@ function renderBooks() {
             h("output", { text: `${crop}%` }),
             h("button", { type: "button", "aria-label": "더 자르기", disabled: crop >= 20, onclick: () => setBookOpt(bk.id, { crop: Math.min(20, crop + 1) / 100 }) }, "+"))),
         h("div", { class: "row" }, "쪽 번호 맞추기"),
-        h("div", { class: "row pair" }, o.split ? "나눈" : "PDF", pdfIn, h("span", { class: "nw", text: "쪽 = 책" }), bookIn, "쪽")),
+        h("div", { class: "row pair" }, o.split ? "나눈" : kindName, pdfIn, h("span", { class: "nw", text: "쪽 = 책" }), bookIn, "쪽")),
       h("div", { class: "book-actions" },
         i > 0 ? h("button", { class: "tool", type: "button", onclick: () => makeMain(bk.id) }, "주 교재로") : null,
         h("button", { class: "tool danger", type: "button", onclick: () => removeBook(bk.id) }, "빼기")));
@@ -387,11 +633,11 @@ function renderPlan() {
   const noToc = main && !(main.toc || []).length;
   for (const b of $("plan-mode").querySelectorAll('[data-v="toc"], [data-v="toc2"]')) {
     b.disabled = !!noToc;
-    b.title = noToc ? "이 PDF에는 목차(책갈피)가 없습니다" : "";
+    b.title = noToc ? "이 파일에는 목차(책갈피)가 없습니다" : "";
   }
   const how = $("how");
   how.replaceChildren();
-  if (S.plan.how) how.append(h("b", { text: S.plan.how }), " — 쪽을 눌러 빼고, 쪽 사이 ✂로 시트를 나눕니다. 이름은 눌러서 고칩니다.");
+  if (S.plan.how) how.append(h("b", { text: S.plan.how }), " — 쪽을 눌러 고르면 크기·돌리기·옮기기를 합니다(⇧ 이어서, ⌘ 골라서). ×로 빼고, 쪽 사이 ✂로 시트를 나눕니다.");
   const js = jobSheets(S.sheets);
   $("sheet-sum").textContent = js.length ? `시트 ${js.length}장 · 쪽 ${js.reduce((n, s) => n + s.blocks.reduce((m, b) => m + b.units.length, 0), 0)}개` : "";
 }
@@ -399,6 +645,12 @@ function renderPlan() {
 const io = "IntersectionObserver" in window ? new IntersectionObserver((ents) => {
   for (const e of ents) if (e.isIntersecting) { const img = e.target; img.src = img.dataset.src; io.unobserve(img); }
 }, { root: null, rootMargin: "400px" }) : null;
+/** 쪽 그림의 긴 변(px): 보일 높이 × 가로 비율 × 화면 배율 */
+function thumbW(bk, u, hpx) {
+  const un = bk.units[u];
+  const a = un ? un.w / Math.max(1, un.h) : 0.7;
+  return Math.min(1800, Math.max(80, Math.ceil((hpx * Math.max(1, a) * (window.devicePixelRatio || 1)) / 40) * 40));
+}
 function lazyImg(src, alt, cls) {
   const img = h("img", { alt, class: cls, decoding: "async" });
   if (io) { img.dataset.src = src; io.observe(img); } else img.src = src;
@@ -409,17 +661,24 @@ function renderSheets() {
   const box = $("sheets");
   if (io) io.disconnect();
   const sc = $("col-sheets").scrollTop;
+  box.style.setProperty("--th", `${S.view.thumb}px`);
+  if (S.pick && !sheetOf(S.pick.key)) S.pick = null;
+  if (S.pick) {
+    const ok = new Set(sheetOf(S.pick.key).blocks.flatMap((b, bi) => b.units.map((u) => pid(bi, u))));
+    for (const id of [...S.pick.items]) if (!ok.has(id)) S.pick.items.delete(id);
+    if (!S.pick.items.size) S.pick = null;
+  }
   if (!S.sheets.length) {
     box.replaceChildren(h("p", { class: "muted", text: "시트가 없습니다. 위에서 나누는 방법을 고르세요." }));
     return;
   }
   box.replaceChildren(...S.sheets.map((s, si) => {
-    const nameIn = h("input", { class: "sheet-name", value: s.name, "aria-label": `시트 ${si + 1} 이름`, maxlength: 60 });
+    const nameIn = h("input", { class: "sheet-name", value: s.name, "aria-label": `시트 ${si + 1} 이름`, title: "눌러서 시트 이름 고치기", placeholder: "시트 이름", maxlength: 60 });
     nameIn.addEventListener("input", () => { s.name = nameIn.value; changed({ sheets: false }); });
     nameIn.addEventListener("focus", () => select(s.key));
     const el = h("article", { class: `sheet${s.key === S.sel ? " sel" : ""}`, "data-sheet": s.key },
       h("div", { class: "sheet-head" },
-        h("button", { class: "sheet-no", type: "button", "aria-label": `시트 ${si + 1} 보기`, onclick: () => select(s.key) }, `S${String(si + 1).padStart(2, "0")}`),
+        h("button", { class: "sheet-no", type: "button", "aria-label": `시트 ${si + 1} 보기`, title: "이 시트 미리보기", onclick: () => select(s.key) }, String(si + 1).padStart(2, "0")),
         nameIn,
         h("span", { class: "sheet-count mono", text: `${sheetCount(s)}쪽` }),
         h("div", { class: "sheet-tools" },
@@ -434,6 +693,7 @@ function renderSheets() {
     return el;
   }));
   $("col-sheets").scrollTop = sc;
+  renderPageBar();
 }
 
 function renderBlock(s, b, bi) {
@@ -443,14 +703,25 @@ function renderBlock(s, b, bi) {
   const row = h("div", { class: "thumbs" });
   b.units.forEach((u, pos) => {
     if (pos > 0) {
-      const tight = S.layout.mode === "spread" && b.units[pos - 1] === u - 1 && isLeft(bk, u - 1) && !isLeft(bk, u);
+      const paired = bk.kind === "pdf" || bk.kind === "doc";  // 사진·슬라이드는 짝을 짓지 않습니다.
+      const tight = S.layout.mode === "spread" && paired && b.units[pos - 1] === u - 1 && !bk.units[u].wide && !bk.units[u - 1].wide && isLeft(bk, u - 1) && !isLeft(bk, u);
       row.append(h("button", { class: `cut${tight ? " tight" : ""}`, type: "button", title: "여기서 시트 나누기", "aria-label": `${label(bk, u)}쪽 앞에서 시트 나누기`, onclick: () => splitAt(s.key, bi, pos) }, "✂"));
     }
     const out = b.off.has(u);
-    const fig = h("figure", { class: `thumb${out ? " out" : ""}` });
+    const id = pid(bi, u);
+    const on = !!(S.pick && S.pick.key === s.key && S.pick.items.has(id));
+    const sc = scaleOf(b, u);
+    const un = bk.units[u];
+    const th = S.view.thumb;
+    const fig = h("figure", { class: `thumb${out ? " out" : ""}${on ? " picked" : ""}${un.wide ? " wide" : ""}`, "data-sheet": s.key, "data-id": id });
+    const img = lazyImg(thumbURL(bk, u, thumbW(bk, u, th)), `${label(bk, u)}쪽`);
+    img.style.width = `${Math.round(th * un.w / Math.max(1, un.h))}px`;
     fig.append(
-      h("button", { type: "button", "aria-pressed": out ? "true" : "false", "aria-label": `${label(bk, u)}쪽 ${out ? "다시 넣기" : "빼기"}`, title: out ? "눌러서 다시 넣기" : "눌러서 이 쪽 빼기", onclick: () => toggleOff(s.key, bi, u, fig) },
-        lazyImg(thumbURL(bk, u, 240), `${label(bk, u)}쪽`)),
+      h("button", { class: "pg", type: "button", "aria-pressed": on ? "true" : "false", "aria-label": `${label(bk, u)}쪽 고르기`, title: "눌러서 고르기 · 두 번 눌러 크게 보기",
+        onclick: (e) => pickThumb(s.key, bi, pos, e), ondblclick: () => openViewer(bk.id, b.units, pos) },
+        img,
+        h("span", { class: "badge mono", text: sc !== 1 ? `${Math.round(sc * 100)}%` : "", hidden: sc === 1 })),
+      h("button", { class: "x", type: "button", title: out ? "다시 넣기" : "이 쪽 빼기", "aria-label": `${label(bk, u)}쪽 ${out ? "다시 넣기" : "빼기"}`, onclick: () => toggleOff(s.key, bi, u) }, out ? "↺" : "×"),
       h("figcaption", { text: label(bk, u) }));
     row.append(fig);
   });
@@ -471,7 +742,7 @@ function renderAddForm(s) {
     "이 시트 끝에", sel, pages,
     h("button", { class: "tool", type: "button", onclick: go }, "넣기"),
     h("button", { class: "tool", type: "button", onclick: () => { S.adding = null; renderSheets(); } }, "닫기"),
-    S.books.length < 2 ? h("span", { class: "muted", text: "다른 PDF를 01 책에 넣으면 여기서 고를 수 있습니다." }) : null);
+    S.books.length < 2 ? h("span", { class: "muted", text: "다른 파일을 01 책에 넣으면 여기서 고를 수 있습니다." }) : null);
 }
 
 function getKey(path) { const [a, b] = path.split("."); return S[a][b]; }
@@ -483,6 +754,7 @@ function renderSettings() {
     for (const b of g.querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.v === cur ? "true" : "false");
   }
   for (const c of document.querySelectorAll('input[type="checkbox"][data-key]')) c.checked = !!getKey(c.dataset.key);
+  for (const b of $("thumb-size").querySelectorAll("button")) b.setAttribute("aria-pressed", +b.dataset.v === S.view.thumb ? "true" : "false");
   $("row-n").textContent = S.layout.perRow;
   $("row-unit").textContent = S.layout.mode === "spread" ? "펼침면" : "쪽";
   $("first-left-wrap").hidden = S.layout.mode !== "spread";
@@ -491,7 +763,7 @@ function renderSettings() {
   const main = S.books[0];
   $("base-name").placeholder = main ? main.name : "";
   if (document.activeElement !== $("base-name")) $("base-name").value = S.output.baseName || "";
-  $("dir").textContent = S.output.dir || (main ? `PDF와 같은 폴더 · ${main.folder}` : "PDF와 같은 폴더");
+  $("dir").textContent = S.output.dir || (main ? `넣은 파일과 같은 폴더 · ${main.folder}` : "넣은 파일과 같은 폴더");
   const n = S.info && S.info.numbers;
   const both = bothNumbers();
   $("app-wrap").hidden = !both;
@@ -610,9 +882,236 @@ async function drawPreview() {
     texts++;
     return h("div", { class: `pt ${it.kind}`, text: it.text || "", style: { ...pos, fontSize: `${Math.max(2, (it.size || 30) * k)}px` } });
   }));
-  $("prev-name").textContent = `S${String(S.sheets.indexOf(s) + 1).padStart(2, "0")}`;
+  $("prev-name").textContent = `${String(S.sheets.indexOf(s) + 1).padStart(2, "0")} · ${s.name.trim() || "시트"}`;
   $("prev-size").textContent = `${Math.round(L.width).toLocaleString()} × ${Math.round(L.height).toLocaleString()} pt`;
   $("prev-count").textContent = `그림 ${imgs} · 글상자 ${texts}`;
+}
+
+// ── 쪽 둘러보기 ───────────────────────────────────────
+// 책 한 권의 모든 쪽을 훑어보고, 필요한 쪽만 골라 시트로 만들거나 PDF로 뽑습니다.
+const B = { open: false, id: null, size: 150, picked: new Set(), last: null };
+const BSIZES = [["작게", 96], ["보통", 150], ["크게", 240]];
+function openBrowser(id) {
+  B.id = id || (S.books[0] && S.books[0].id);
+  if (!book(B.id)) return;
+  B.picked = new Set(); B.last = null;
+  B.open = true;
+  renderBrowser();
+  const d = $("browser");
+  if (!d.open) d.showModal();
+  requestAnimationFrame(() => { $("br-grid").scrollTop = 0; });
+}
+/** 이 책의 쪽이 들어 있는 시트 번호(처음 것) */
+function sheetNoByUnit(bk) {
+  const m = new Map();
+  S.sheets.forEach((s, i) => s.blocks.forEach((b) => { if (b.source === bk.id) b.units.forEach((u) => { if (!m.has(u) && !b.off.has(u)) m.set(u, i + 1); }); }));
+  return m;
+}
+let bio = null;
+function renderBrowser() {
+  const bk = book(B.id);
+  if (!bk) return closeBrowser();
+  const where = sheetNoByUnit(bk);
+  // 머리
+  const bookSel = S.books.length > 1
+    ? h("select", { "aria-label": "볼 책", onchange: (e) => openBrowser(e.target.value) }, S.books.map((b) => h("option", { value: b.id, text: b.name, selected: b.id === bk.id })))
+    : h("b", { class: "br-name", text: bk.name });
+  $("br-head").replaceChildren(
+    h("span", { class: "no mono", text: "쪽" }), bookSel,
+    h("span", { class: "muted mono", text: `${bk.units.length}쪽${where.size < bk.units.length ? ` · 시트에 없는 쪽 ${bk.units.length - where.size}` : ""}` }),
+    h("div", { class: "seg br-size", role: "group", "aria-label": "쪽 그림 크기" }, BSIZES.map(([t, v]) =>
+      h("button", { type: "button", "aria-pressed": B.size === v ? "true" : "false", onclick: () => { B.size = v; renderBrowser(); } }, t))),
+    h("button", { class: "tool", type: "button", onclick: closeBrowser }, "닫기"));
+  // 옆: 목차·쪽 번호로 고르기
+  const toc = bk.toc || [];
+  const rangeIn = h("input", { class: "input", placeholder: "예: 12-15, 18", "aria-label": "고를 쪽 번호", autocomplete: "off" });
+  const pickRange = () => {
+    try { B.picked = new Set(parsePages(bk, rangeIn.value)); B.last = null; paintBrowser(); const first = Math.min(...B.picked); jumpTo(first); }
+    catch (e) { fail(e); }
+  };
+  rangeIn.addEventListener("keydown", (e) => { if (e.key === "Enter") pickRange(); });
+  $("br-side").replaceChildren(
+    h("div", { class: "field" }, h("label", { class: "label", text: "쪽 번호로 고르기" }), rangeIn,
+      h("button", { class: "tool", type: "button", onclick: pickRange }, "고르기")),
+    toc.length ? h("div", { class: "br-toc" }, h("div", { class: "label", text: "목차" }),
+      toc.map((t) => h("button", { class: `toc-item l${Math.min(3, t.level)}`, type: "button", title: "이 쪽으로 가기 · ⇧ 이 단원 쪽 모두 고르기",
+        onclick: (e) => { if (e.shiftKey) pickTocRange(bk, t); jumpTo(t.unit); } },
+        h("span", { text: t.title || "(제목 없음)" }), h("span", { class: "mono", text: label(bk, t.unit) })))) : h("p", { class: "muted", text: "목차(책갈피)가 없는 파일입니다." }));
+  // 쪽 그림들
+  if (bio) bio.disconnect();
+  const grid = $("br-grid");
+  bio = "IntersectionObserver" in window ? new IntersectionObserver((ents) => {
+    for (const e of ents) if (e.isIntersecting) { const img = e.target; img.src = img.dataset.src; bio.unobserve(img); }
+  }, { root: grid, rootMargin: "600px" }) : null;
+  grid.style.setProperty("--bh", `${B.size}px`);
+  grid.replaceChildren(...bk.units.map((un, u) => {
+    const img = h("img", { alt: `${label(bk, u)}쪽`, decoding: "async" });
+    img.style.width = `${Math.round(B.size * un.w / Math.max(1, un.h))}px`;
+    const src = thumbURL(bk, u, thumbW(bk, u, B.size));
+    if (bio) { img.dataset.src = src; bio.observe(img); } else img.src = src;
+    const n = where.get(u);
+    return h("figure", { class: `bthumb${B.picked.has(u) ? " picked" : ""}`, "data-u": u },
+      h("button", { type: "button", "aria-pressed": B.picked.has(u) ? "true" : "false", "aria-label": `${label(bk, u)}쪽 고르기`, title: "눌러서 고르기 · ⇧ 이어서 · 두 번 눌러 크게 보기",
+        onclick: (e) => pickBrowse(u, e), ondblclick: () => openViewer(bk.id, bk.units.map((_, i) => i), u) },
+        img, h("span", { class: "check-mark", "aria-hidden": "true", text: "✓" })),
+      h("figcaption", {}, h("span", { class: "mono", text: label(bk, u) }), n ? h("span", { class: "in-sheet mono", title: `${n}번 시트에 있음`, text: String(n).padStart(2, "0") }) : h("span", { class: "in-sheet none", title: "시트에 없음", text: "–" })));
+  }));
+  paintBrowser();
+}
+function pickTocRange(bk, t) {
+  const toc = bk.toc || [];
+  const next = toc.find((x) => x.unit > t.unit && x.level <= t.level);
+  const end = next ? next.unit - 1 : bk.units.length - 1;
+  for (let u = t.unit; u <= end; u++) B.picked.add(u);
+  paintBrowser();
+}
+function jumpTo(u) {
+  const el = $("br-grid").querySelector(`[data-u="${u}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 900);
+}
+function pickBrowse(u, e) {
+  if (e.shiftKey && B.last != null) {
+    for (let i = Math.min(B.last, u); i <= Math.max(B.last, u); i++) B.picked.add(i);
+  } else if (B.picked.has(u)) B.picked.delete(u); else B.picked.add(u);
+  B.last = u;
+  paintBrowser();
+}
+function paintBrowser() {
+  for (const f of $("br-grid").querySelectorAll(".bthumb")) {
+    const on = B.picked.has(+f.dataset.u);
+    f.classList.toggle("picked", on);
+    f.querySelector("button").setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  const bk = book(B.id);
+  const list = [...B.picked].sort((a, b) => a - b);
+  const n = list.length;
+  const cur = sheetOf(S.sel);
+  const dis = !n;
+  $("br-foot").replaceChildren(
+    h("span", { class: "pb-count" }, h("b", { class: "mono", text: String(n) }), n ? `쪽 고름 · ${rangeText(bk, list)}` : "쪽을 눌러 고르세요"),
+    h("button", { class: "tool", type: "button", onclick: () => { B.picked = new Set(bk.units.map((_, i) => i)); paintBrowser(); } }, "모두"),
+    h("button", { class: "tool", type: "button", disabled: dis, onclick: () => { B.picked.clear(); paintBrowser(); } }, "풀기"),
+    h("div", { class: "pb-group" }, h("span", { class: "pb-label", text: "돌리기" }),
+      h("button", { class: "tool", type: "button", disabled: dis, "aria-label": "왼쪽으로 90도 돌리기", onclick: () => rotatePages(new Map([[bk.id, new Set(list.map((u) => bk.units[u].p))]]), -90) }, "⟲"),
+      h("button", { class: "tool", type: "button", disabled: dis, "aria-label": "오른쪽으로 90도 돌리기", onclick: () => rotatePages(new Map([[bk.id, new Set(list.map((u) => bk.units[u].p))]]), 90) }, "⟳")),
+    h("span", { class: "grow" }),
+    h("button", { class: "btn secondary", type: "button", disabled: dis, onclick: () => saveExtract(bk, list) }, "PDF로 저장"),
+    h("button", { class: "btn secondary", type: "button", disabled: dis, title: "이 책의 다른 쪽은 모든 시트에서 뺍니다(되돌리기 가능)", onclick: () => keepOnly(bk, list) }, "이 쪽만 남기기"),
+    h("button", { class: "btn secondary", type: "button", disabled: dis || !cur, title: cur ? `「${cur.name}」 끝에 넣기` : "", onclick: () => addToSheet(bk, list) }, cur ? `지금 시트에 넣기` : "지금 시트에 넣기"),
+    h("button", { class: "btn", type: "button", disabled: dis, onclick: () => newSheetFrom(bk, list) }, "새 시트로"));
+}
+function rangeText(bk, list) {
+  const parts = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+    parts.push(i === j ? label(bk, list[i]) : `${label(bk, list[i])}-${label(bk, list[j])}`);
+    i = j;
+  }
+  const t = parts.join(", ");
+  return t.length > 48 ? t.slice(0, 46) + "…" : t;
+}
+function closeBrowser() {
+  B.open = false;
+  if (bio) bio.disconnect();
+  const d = $("browser");
+  if (d.open) d.close();
+}
+function newSheetFrom(bk, list) {
+  remember();
+  const entry = (bk.toc || []).filter((t) => t.unit === list[0]).sort((x, y) => y.level - x.level)[0];
+  const ns = { key: keySeq++, name: entry && entry.title ? entry.title : rangeName(bk, list), blocks: [{ source: bk.id, units: list.slice(), off: new Set(), scale: {} }] };
+  const at = S.sel && sheetOf(S.sel) ? S.sheets.indexOf(sheetOf(S.sel)) + 1 : S.sheets.length;
+  S.sheets.splice(at, 0, ns);
+  S.sel = ns.key;
+  B.picked.clear();
+  changed(); paintBrowser();
+  toast(`새 시트를 만들었습니다: 「${ns.name}」 ${list.length}쪽`, { action: { label: "되돌리기", fn: undo } });
+}
+function addToSheet(bk, list) {
+  const s = sheetOf(S.sel);
+  if (!s) return;
+  remember();
+  pushBlock(s.blocks, { source: bk.id, units: list.slice(), off: new Set(), scale: {} });
+  B.picked.clear();
+  changed(); paintBrowser();
+  toast(`「${s.name}」 끝에 ${list.length}쪽을 넣었습니다.`, { action: { label: "되돌리기", fn: undo } });
+}
+function keepOnly(bk, list) {
+  const keep = new Set(list);
+  remember();
+  let n = 0;
+  for (const s of S.sheets) for (const b of s.blocks) if (b.source === bk.id) for (const u of b.units) {
+    if (keep.has(u)) { if (b.off.delete(u)) n++; } else if (!b.off.has(u)) { b.off.add(u); n++; }
+  }
+  const missing = list.filter((u) => !S.sheets.some((s) => s.blocks.some((b) => b.source === bk.id && b.units.includes(u))));
+  changed(); renderBrowser();
+  toast(`고른 ${list.length}쪽만 남기고 나머지는 뺐습니다.${missing.length ? ` 시트에 없던 ${missing.length}쪽은 「새 시트로」로 넣으세요.` : ""}`, { action: { label: "되돌리기", fn: () => { undo(); if (B.open) renderBrowser(); } } });
+}
+async function saveExtract(bk, list) {
+  try {
+    const d = await api("/api/extract", { items: list.map((u) => ({ source: bk.id, unit: u })), name: `${bk.name} ${rangeText(bk, list).replace(/…$/, "")}쪽` });
+    if (d.cancelled) return;
+    toast(`PDF로 저장했습니다: ${baseName(d.path)} (${d.pages}쪽)`, { action: { label: "Finder에서 보기", fn: () => api("/api/reveal", { path: d.path }).catch(fail) } });
+  } catch (e) { fail(e); }
+}
+
+// ── 크게 보기 ─────────────────────────────────────────
+const V = { open: false, id: null, units: [], i: 0 };
+function openViewer(id, units, i) {
+  V.id = id; V.units = units.slice(); V.i = Math.max(0, Math.min(units.length - 1, i));
+  V.open = true;
+  drawViewer();
+  const d = $("viewer");
+  if (!d.open) d.showModal();
+}
+function drawViewer() {
+  const bk = book(V.id);
+  if (!bk || !V.units.length) return closeViewer();
+  const u = V.units[V.i];
+  const un = bk.units[u];
+  const box = $("vw-stage");
+  const maxH = Math.max(200, box.clientHeight || window.innerHeight - 180);
+  const want = Math.min(1800, Math.ceil(maxH * Math.max(1, un.w / Math.max(1, un.h)) * (window.devicePixelRatio || 1) / 100) * 100);
+  box.replaceChildren(h("img", { alt: `${label(bk, u)}쪽`, src: thumbURL(bk, u, want) }));
+  $("vw-cap").replaceChildren(
+    h("b", { text: bk.name }), h("span", { class: "mono", text: `${label(bk, u)}쪽 · ${V.i + 1}/${V.units.length}${un.rot ? ` · ${un.rot}° 돌림` : ""}` }));
+  $("vw-prev").disabled = V.i <= 0;
+  $("vw-next").disabled = V.i >= V.units.length - 1;
+}
+function stepViewer(d) { const j = V.i + d; if (j >= 0 && j < V.units.length) { V.i = j; drawViewer(); } }
+function closeViewer() { V.open = false; const d = $("viewer"); if (d.open) d.close(); }
+function rotateViewer(by) {
+  const bk = book(V.id);
+  rotatePages(new Map([[bk.id, new Set([bk.units[V.units[V.i]].p])]]), by);
+}
+
+// ── 시트 이름 한꺼번에 ─────────────────────────────────
+function renameAll(pattern) {
+  if (!pattern.trim()) return toast("이름 모양을 써 주세요. 예: {n}차시", { err: true });
+  remember();
+  S.sheets.forEach((s, i) => { s.name = sheetNameFrom(pattern, s, i); });
+  changed();
+  toast(`시트 ${S.sheets.length}장의 이름을 바꿨습니다.`, { action: { label: "되돌리기", fn: undo } });
+}
+function sheetNameFrom(pattern, s, i) {
+  const b = s.blocks[0];
+  const bk = b && book(b.source);
+  const pages = bk ? rangeName(bk, keptUnits(b).length ? keptUnits(b) : b.units) : "";
+  return pattern
+    .replaceAll("{nn}", String(i + 1).padStart(2, "0"))
+    .replaceAll("{n}", String(i + 1))
+    .replaceAll("{이름}", s.name)
+    .replaceAll("{쪽}", pages)
+    .slice(0, 60);
+}
+function renderRename() {
+  const v = $("rename-in").value;
+  const sample = S.sheets.slice(0, 3).map((s, i) => sheetNameFrom(v || "{이름}", s, i));
+  $("rename-prev").textContent = S.sheets.length ? `→ ${sample.join(" · ")}${S.sheets.length > 3 ? " …" : ""}` : "";
 }
 
 // ── 예상 크기 ─────────────────────────────────────────
@@ -668,7 +1167,7 @@ function saveSettings() {
   saveTimer = setTimeout(() => {
     const { mode, every } = S.plan;
     const { dir, mode: om, quality, app, verify } = S.output;
-    api("/api/settings/save", { settings: { layout: S.layout, deco: S.deco, output: { dir, mode: om, quality, app, verify }, plan: { mode, every } } }).catch(() => {});
+    api("/api/settings/save", { settings: { layout: S.layout, deco: S.deco, output: { dir, mode: om, quality, app, verify }, plan: { mode, every }, view: S.view } }).catch(() => {});
   }, 600);
 }
 function loadSettings(o) {
@@ -676,6 +1175,8 @@ function loadSettings(o) {
   const take = (dst, src) => { for (const k of Object.keys(dst)) if (src && k in src && typeof src[k] === typeof dst[k]) dst[k] = src[k]; };
   take(S.layout, o.layout);
   take(S.deco, o.deco);
+  take(S.view, o.view);
+  if (![90, 118, 180].includes(S.view.thumb)) S.view.thumb = 118;
   if (o.output) {
     for (const k of ["mode", "quality", "app"]) if (typeof o.output[k] === "string") S.output[k] = o.output[k];
     if (typeof o.output.verify === "boolean") S.output.verify = o.output.verify;
@@ -734,6 +1235,40 @@ function wire() {
     } catch (e) { fail(e); }
   });
 
+  // 시트 도구: 쪽 둘러보기, 이름 한꺼번에, 쪽 그림 크기
+  $("browse-all").addEventListener("click", () => openBrowser(S.books[0] && S.books[0].id));
+  $("rename-open").addEventListener("click", () => {
+    const w = $("rename-wrap");
+    w.hidden = !w.hidden;
+    $("rename-open").setAttribute("aria-expanded", w.hidden ? "false" : "true");
+    if (!w.hidden) { renderRename(); $("rename-in").focus(); }
+  });
+  $("rename-in").addEventListener("input", renderRename);
+  $("rename-in").addEventListener("keydown", (e) => { if (e.key === "Enter") renameAll($("rename-in").value); });
+  $("rename-go").addEventListener("click", () => renameAll($("rename-in").value));
+  for (const c of document.querySelectorAll("#rename-wrap [data-pat]")) c.addEventListener("click", () => { $("rename-in").value = c.dataset.pat; renderRename(); $("rename-in").focus(); });
+  $("thumb-size").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    S.view.thumb = +b.dataset.v;
+    for (const x of $("thumb-size").querySelectorAll("button")) x.setAttribute("aria-pressed", x === b ? "true" : "false");
+    renderSheets();
+    saveSettings();
+  });
+  // 크게 보기
+  $("vw-prev").addEventListener("click", () => stepViewer(-1));
+  $("vw-next").addEventListener("click", () => stepViewer(1));
+  $("vw-left").addEventListener("click", () => rotateViewer(-90));
+  $("vw-right").addEventListener("click", () => rotateViewer(90));
+  $("vw-close").addEventListener("click", closeViewer);
+  $("viewer").addEventListener("close", () => { V.open = false; });
+  $("viewer").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") { e.preventDefault(); stepViewer(-1); }
+    if (e.key === "ArrowRight") { e.preventDefault(); stepViewer(1); }
+  });
+  $("viewer").addEventListener("click", (e) => { if (e.target === $("viewer")) closeViewer(); });
+  $("browser").addEventListener("close", () => { B.open = false; if (bio) bio.disconnect(); });
+
   // 끌어다 놓기: 앱 창이 경로를 ntbDrop으로 넘겨 줍니다. 여기서는 모양만 바꿉니다.
   let dragT = 0;
   const off = () => document.body.classList.remove("dragging");
@@ -743,7 +1278,9 @@ function wire() {
   window.ntbPick = pickBooks;
 
   document.addEventListener("keydown", (e) => {
-    if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === "z" && !(e.target.closest && e.target.closest("input, textarea, select"))) { e.preventDefault(); undo(); }
+    const typing = e.target.closest && e.target.closest("input, textarea, select");
+    if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); undo(); if (B.open) renderBrowser(); }
+    if (e.key === "Escape" && !B.open && !V.open && S.pick && !typing) clearPick();
   });
   window.addEventListener("resize", refreshPreview);
 }

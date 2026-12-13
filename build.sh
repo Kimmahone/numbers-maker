@@ -77,13 +77,28 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
-  <key>NSAppleEventsUsageDescription</key><string>PDF 쪽 그림을 Numbers 시트에 넣으려면 Numbers를 다룰 권한이 필요합니다.</string>
+  <key>NSAppleEventsUsageDescription</key><string>쪽 그림을 Numbers 시트에 넣고, PPT·Word 파일을 Keynote·Pages로 PDF로 바꾸려면 이 앱들을 다룰 권한이 필요합니다.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>PDF</string>
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSHandlerRank</key><string>Alternate</string>
     <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>그림</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.image</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>슬라이드·문서</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>org.openxmlformats.presentationml.presentation</string><string>com.microsoft.powerpoint.ppt</string><string>com.apple.keynote.key</string><string>org.openxmlformats.wordprocessingml.document</string><string>com.microsoft.word.doc</string><string>com.apple.iwork.pages.sffpages</string><string>com.apple.pages.sffpages</string><string>public.rtf</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>폴더</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
   </dict></array>
 </dict></plist>
 PLIST

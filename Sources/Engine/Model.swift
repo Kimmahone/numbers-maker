@@ -6,26 +6,34 @@ struct Fail: Error, CustomStringConvertible {
     init(_ s: String) { description = s }
 }
 
-/// 책(PDF)마다 고르는 처리
+/// 파일(책)마다 고르는 처리
 struct SourceOpts: Codable, Equatable {
-    var split = false   // 두 쪽이 한 장에 든 가로 쪽을 반으로 나누기
+    var split = false   // 두 쪽이 한 장에 든 가로 쪽을 반으로 나누기(펼침면 스캔). 저절로 켜지 않습니다.
     var trim = true     // 인쇄용 재단선·도련(TrimBox)이 있으면 빼기
     var crop = 0.0      // 가장자리 자르기(한 변 비율, 0~0.2)
     var offset = 0      // 쪽 번호 맞추기: 보이는 번호 = 쪽 순서 + offset
+    var rot: [Int: Int] = [:]  // PDF 쪽(0부터)마다 시계 방향 돌리기: 90 | 180 | 270
 }
 
 /// Numbers에 그림 한 장으로 들어가는 단위. 보통 PDF 한 쪽, 나누기를 켜면 반쪽.
 struct Unit: Codable {
     let p: Int          // PDF 쪽(0부터)
     let part: String    // full | left | right
-    let w: Double       // 표시 크기(pt)
+    let w: Double       // 표시 크기(pt, 돌린 뒤)
     let h: Double
     let label: String   // 쪽 번호로 보일 글
+    var rot = 0         // 이 쪽을 돌린 각도
+    /// 가로로 넓은 쪽(슬라이드·가로 PDF). 펼침면 배치에서 짝을 짓지 않고 혼자 놓습니다.
+    var wide: Bool { w / max(1, h) > 1.1 }
 }
 
 struct TocEntry: Codable { let level: Int; let title: String; let page: Int }
 
-struct JobBlock: Codable { var source: String; var units: [Int] }
+struct JobBlock: Codable {
+    var source: String
+    var units: [Int]
+    var scale: [Double]? = nil   // units와 같은 순서로 쪽마다 크기 배율(1 = 기본)
+}
 struct JobSheet: Codable { var name: String; var blocks: [JobBlock] }
 
 struct LayoutOpts: Codable {

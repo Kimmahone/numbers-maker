@@ -36,48 +36,69 @@ enum Layout {
                 items.append(LayoutItem(kind: "book", source: src.id, x: L.margin, y: y, w: 0, h: 50, text: src.name, size: bookSize))
                 y += 70
             }
-            func w(_ k: Int) -> Double { H * src.units[k].w / max(1, src.units[k].h) }
-            // 한 줄에 놓을 칸들: 펼침면이면 (왼쪽, 오른쪽), 한 쪽씩이면 (그 쪽, 없음)
-            var slots: [(l: Int?, r: Int?)] = []
+            // 쪽마다 크기 배율(units와 같은 순서). 30%~300%
+            var scaleOf: [Int: Double] = [:]
+            if let sc = block.scale {
+                for (i, k) in block.units.enumerated() where i < sc.count { scaleOf[k] = min(3, max(0.3, sc[i].isFinite ? sc[i] : 1)) }
+            }
+            func hOf(_ k: Int) -> Double { H * (scaleOf[k] ?? 1) }
+            func wOf(_ k: Int) -> Double { hOf(k) * src.units[k].w / max(1, src.units[k].h) }
+            // 한 칸에 놓을 것: 펼침면이면 (왼쪽, 오른쪽), 한 쪽씩·가로 쪽이면 혼자
+            enum Slot { case solo(Int), pair(Int?, Int?) }
+            var slots: [Slot] = []
             if L.mode == "grid" {
-                slots = units.map { ($0, nil) }
+                slots = units.map { .solo($0) }
             } else {
+                // 사진·슬라이드는 책 쪽이 아니므로 짝을 짓지 않습니다.
+                let loose = src.kind == .images || src.kind == .slides
                 for k in units {
+                    // 가로로 넓은 쪽(가로 PDF 등)도 짝을 짓지 않고 혼자 놓습니다.
+                    if loose || src.units[k].wide { slots.append(.solo(k)); continue }
                     let num = k + 1 + src.opts.offset   // 책 쪽 번호로 짝을 맞춥니다(홀수 오른쪽).
                     let isLeft = L.firstLeft ? (abs(num) % 2 == 1) : (num % 2 == 0)
                     if isLeft {
-                        slots.append((k, nil))
-                    } else if let last = slots.last, let l = last.l, last.r == nil, l == k - 1 {
-                        slots[slots.count - 1].r = k
+                        slots.append(.pair(k, nil))
+                    } else if case .pair(let l?, nil)? = slots.last, l == k - 1 {
+                        slots[slots.count - 1] = .pair(l, k)
                     } else {
-                        slots.append((nil, k))
+                        slots.append(.pair(nil, k))
                     }
                 }
             }
-            let rowH = H + (D.pageNumbers ? 60 : 0)
-            var x = L.margin
-            for (i, s) in slots.enumerated() {
-                if i % perRow == 0 {
-                    if i > 0 { y += rowH + L.gapY }
-                    x = L.margin
+            // 칸 → (쪽 또는 빈자리, 너비, 높이)
+            func cells(_ s: Slot) -> [(k: Int?, w: Double, h: Double)] {
+                switch s {
+                case .solo(let k): return [(k, wOf(k), hOf(k))]
+                case .pair(let l, let r):
+                    let lw = l.map(wOf) ?? r.map(wOf) ?? H * 0.7
+                    let rw = r.map(wOf) ?? lw
+                    return [(l, lw, l.map(hOf) ?? 0), (r, rw, r.map(hOf) ?? 0)]
                 }
-                var cx = x
-                let pages: [Int?] = L.mode == "grid" ? [s.l] : [s.l, s.r]
-                let lw = s.l.map(w) ?? s.r.map(w) ?? H * 0.7
-                for (j, k) in pages.enumerated() {
-                    let pw = k.map(w) ?? lw
-                    if let k = k {
-                        items.append(LayoutItem(kind: "image", source: src.id, unit: k, x: cx, y: y, w: pw, h: H))
-                        if D.pageNumbers, !src.units[k].label.isEmpty {
-                            items.append(LayoutItem(kind: "label", source: src.id, unit: k, x: cx, y: y + H + 10, w: pw, h: 40, text: src.units[k].label, size: labelSize))
+            }
+            let labelH = D.pageNumbers ? 60.0 : 0
+            var start = 0
+            while start < slots.count {
+                let row = Array(slots[start..<min(slots.count, start + perRow)])
+                if start > 0 { y += L.gapY }
+                let rc = row.map(cells)
+                let rowH = (rc.flatMap { $0.map(\.h) }.max() ?? H) + labelH
+                var x = L.margin
+                for cs in rc {
+                    for c in cs {
+                        if let k = c.k {
+                            items.append(LayoutItem(kind: "image", source: src.id, unit: k, x: x, y: y, w: c.w, h: c.h))
+                            if D.pageNumbers, !src.units[k].label.isEmpty {
+                                items.append(LayoutItem(kind: "label", source: src.id, unit: k, x: x, y: y + c.h + 10, w: c.w, h: 40, text: src.units[k].label, size: labelSize))
+                            }
                         }
+                        x += c.w
                     }
-                    cx += (j == 0 && L.mode != "grid") ? lw : pw
+                    right = max(right, x)
+                    x += L.gapX
                 }
-                right = max(right, cx)
-                x = cx + L.gapX
+                y += rowH
+                start += perRow
             }
-            y += rowH
             y += L.gapY
         }
         let width = right + L.margin
