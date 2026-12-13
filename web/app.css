@@ -1,4 +1,4 @@
-/* 넘버스 교과서 메이커 — W05 Grid(도구와 실험)
+/* 넘버스 메이커 — W05 Grid(도구와 실험)
    검은 3px 테두리·단단한 그림자, 큰 고정폭 번호, 라임은 검은 글자와만. 움직임 0~80ms. */
 @font-face { font-family: "Plex Mono"; src: url("fonts/IBMPlexMono-500.woff2") format("woff2"); font-weight: 500; }
 @font-face { font-family: "Plex Mono"; src: url("fonts/IBMPlexMono-700.woff2") format("woff2"); font-weight: 700; }

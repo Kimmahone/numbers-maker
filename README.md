@@ -1,4 +1,4 @@
-# 넘버스 교과서 메이커 (가제)
+# 넘버스 메이커
 
 교과서 PDF·슬라이드·그림을 넣으면 **목차대로 시트를 나누고, 책처럼 펼쳐 놓은 Numbers 교과서**를 한 번에 만드는 Mac 앱입니다.
 쪽 그림을 Numbers 시트에 넣는 일을, 시트마다 쪽을 골라 끌어다 놓지 않고 화면 하나에서 끝냅니다.
@@ -9,16 +9,16 @@
 
 ## 내려받기
 
-**[최신 설치판 받기 (Releases)](https://github.com/Kimmahone/numbers-textbook-maker/releases/latest)**: `numbers-textbook-maker-<버전>-mac.zip`을 받습니다. Source code 파일은 설치판이 아닙니다.
+**[최신 설치판 받기 (Releases)](https://github.com/Kimmahone/numbers-maker/releases/latest)**: `numbers-maker-<버전>-mac.zip`을 받습니다. Source code 파일은 설치판이 아닙니다.
 
 - 필요한 것: macOS 13 이상 Mac(Apple 칩·인텔 모두), Numbers(App Store 무료). PPT를 넣으려면 Keynote, Word를 넣으려면 Pages(둘 다 무료)
-- 그림으로 보는 설치 안내: https://kimmahone.com/guides/numbers-textbook-maker/
+- 그림으로 보는 설치 안내: https://kimmahone.com/guides/numbers-maker/
 
 ### 처음 여는 방법 (한 번만)
 
 이 앱은 **Apple 공증을 받지 않았습니다.** 그래서 처음 열 때 macOS가 한 번 막습니다.
 
-1. 압축을 풀고 `넘버스 교과서 메이커.app`을 응용 프로그램 폴더로 옮깁니다.
+1. 압축을 풀고 `넘버스 메이커.app`을 응용 프로그램 폴더로 옮깁니다.
 2. 앱을 더블클릭합니다. "열리지 않음" 창이 뜨면 **완료**를 누릅니다. 「휴지통으로 이동」은 누르지 마세요.
 3. 시스템 설정 → 개인정보 보호 및 보안 → 아래쪽 보안 칸의 **그래도 열기** → Mac 암호.
 4. 다시 뜨는 창에서 **열기**. 다음부터는 그냥 열립니다.
@@ -72,10 +72,10 @@ Numbers·Keynote·Pages 제어를 거절했다면 시스템 설정 → 개인정
 - 쪽 번호가 없는 쪽(표지 등)은 화면에 `(1)`처럼 PDF 순서로 보이고, Numbers에는 쪽 번호를 붙이지 않습니다.
 - Numbers: 이 Mac에 있는 Numbers를 씁니다. 새 Numbers(com.apple.Numbers)와 예전 Numbers(com.apple.iWork.Numbers)가 **둘 다 있을 때만** 고르는 칸이 보이고, 예전 쪽을 고르면 "새로운 버전 사용" 안내 창 때문에 저장에서 멈출 수 있다는 경고를 보여 줍니다. 하나만 있으면 그것을 자동으로 씁니다.
 
-## 이름 바꾸기 (지금 이름은 가제)
+## 이름
 
-`config/app.json`의 `name` 한 줄만 고치고 `./build.sh`를 다시 실행합니다. 앱 파일 이름, 창 제목, 메뉴, 화면 맨 위 이름이 함께 바뀌고 예전 이름의 앱은 지워집니다.
-번들 ID(`kr.mahone.ntb`)는 그대로 두어야 Numbers 제어 허용이 유지됩니다.
+앱 이름은 **넘버스 메이커**입니다(2026-12-13, 이전 가제: 넘버스 교과서 메이커). 바꿀 때는 `config/app.json`의 `name` 한 줄만 고치고 `./build.sh`를 다시 실행합니다. 앱 파일 이름, 창 제목, 메뉴, 화면 맨 위 이름이 함께 바뀌고 예전 이름의 앱은 지워집니다.
+번들 ID(`kr.mahone.ntb`)는 그대로 두어야 Numbers·Keynote·Pages 제어 허용과 화면 설정이 유지됩니다.
 
 ## 구조
 
@@ -92,10 +92,10 @@ Xcode 명령줄 도구(swiftc)가 있으면 됩니다.
 
 ```sh
 ./build.sh            # 이 Mac에서 쓸 판: bin/ntb + dist/<이름>.app (개발자 인증서가 있으면 그것으로 서명)
-./build.sh --dist     # 나눠 줄 판: release/<이름>.app + release/numbers-textbook-maker-<버전>-mac.zip
+./build.sh --dist     # 나눠 줄 판: release/<이름>.app + release/numbers-maker-<버전>-mac.zip
                       #   Apple 칩·인텔 Mac 모두, macOS 13부터, 개인 인증서 없이 서명(공증 없음)
 
-"dist/넘버스 교과서 메이커.app/Contents/MacOS/ntb-app" --print-url --web "$PWD/web"
+"dist/넘버스 메이커.app/Contents/MacOS/ntb-app" --print-url --web "$PWD/web"
                       # 화면을 web/ 원본에서 바로 읽고, 같은 화면을 브라우저로 여는 주소를 출력
 swift tests/make_sample_pdf.swift 시험.pdf   # 목차 2단계가 든 30쪽 시험용 PDF
 # 엔진 점검(그림·폴더·가로 쪽·쪽마다 크기·돌리기·고른 쪽 PDF): tests/engine_check/main.swift 맨 위 안내

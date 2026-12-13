@@ -1,4 +1,4 @@
-// 넘버스 교과서 메이커(가제) — Mac 창. 화면은 web/ 폴더, 일은 Engine이 합니다.
+// 넘버스 메이커 — Mac 창. 화면은 web/ 폴더, 일은 Engine이 합니다.
 import AppKit
 import WebKit
 
@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var loaded = false
     let printURL = CommandLine.arguments.contains("--print-url")
 
-    var appName: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "넘버스 교과서 메이커" }
+    var appName: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "넘버스 메이커" }
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
 
     func applicationDidFinishLaunching(_ n: Notification) {

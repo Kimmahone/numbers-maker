@@ -1,6 +1,6 @@
 {
-  "name": "넘버스 교과서 메이커",
-  "nameNote": "가제. 이름을 바꾸려면 name만 고치고 ./build.sh를 다시 실행합니다.",
+  "name": "넘버스 메이커",
+  "nameNote": "2026-12-13 사용자 결정(이전 가제: 넘버스 교과서 메이커). 이름을 바꾸려면 name만 고치고 ./build.sh를 다시 실행합니다.",
   "bundleId": "kr.mahone.ntb",
   "version": "0.3.0",
   "style": "W05 Grid"

@@ -1,4 +1,4 @@
-// 넘버스 교과서 메이커(가제) 화면. 일은 Mac 앱 안의 엔진이 하고, 여기서는 고르고 보여 줍니다.
+// 넘버스 메이커 화면. 일은 Mac 앱 안의 엔진이 하고, 여기서는 고르고 보여 줍니다.
 "use strict";
 
 const TOKEN = new URLSearchParams(location.search).get("t") || "";

@@ -3,7 +3,7 @@
 #   ./build.sh          이 Mac에서 쓸 판: bin/ntb(명령줄) + dist/<앱 이름>.app
 #   ./build.sh --dist   나눠 줄 판: release/<앱 이름>.app + release/*.zip
 #                       (Apple 칩·인텔 Mac 모두, macOS 13부터, 개인 인증서 없이 서명, 공증 없음)
-# 앱 이름은 config/app.json의 name 한 곳만 고치면 됩니다(지금은 가제).
+# 앱 이름은 config/app.json의 name 한 곳만 고치면 됩니다.
 set -euo pipefail
 cd "${0:A:h}"
 
@@ -14,7 +14,7 @@ conf() { /usr/bin/plutil -extract "$1" raw -o - config/app.json; }
 NAME="$(conf name)"
 BUNDLE_ID="$(conf bundleId)"
 VERSION="$(conf version)"
-SLUG="numbers-textbook-maker"
+SLUG="numbers-maker"
 SWIFT=(swiftc -swift-version 5 -O -framework PDFKit -framework AppKit)
 APP_SRC=(Sources/Engine/*.swift Sources/App/*.swift)
 
